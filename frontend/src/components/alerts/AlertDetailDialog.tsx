@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CheckCircle2, Compass, Crosshair, Eye, ShieldCheck } from "lucide-react";
+import { CheckCircle2, Compass, Crosshair, Eye, RotateCcw, ShieldCheck } from "lucide-react";
 
 import { AlertStatusBadge } from "@/components/alerts/AlertStatusBadge";
 import { OrbitDataQualityPanel } from "@/components/conjunctions/OrbitDataQualityPanel";
@@ -339,7 +339,7 @@ export function AlertDetailDialog({
 
         {onStatusUpdate && (
           <DialogFooter className="flex gap-2 sm:justify-between pt-2">
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               {alert.status !== "monitoring" && (
                 <Button
                   size="sm"
@@ -362,6 +362,18 @@ export function AlertDetailDialog({
                 >
                   <CheckCircle2 className="mr-1.5 h-3.5 w-3.5" />
                   Resolve
+                </Button>
+              )}
+              {alert.status !== "open" && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="text-xs text-amber-400 hover:text-amber-300"
+                  disabled={isUpdating}
+                  onClick={() => handleStatus("open")}
+                >
+                  <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
+                  Undo (Reopen)
                 </Button>
               )}
             </div>

@@ -86,6 +86,7 @@ class SatguardService:
         lookahead_hours: float = DEFAULT_LOOKAHEAD_HOURS,
         step_size_s: int = COARSE_STEP_SECONDS,
         miss_dist_threshold_km: float = MAX_SCREEN_MISS_DISTANCE_KM,
+        base_time: Optional[datetime] = None,
     ) -> Dict:
         """
         Executes complete 2-stage conjunction screening across:
@@ -97,7 +98,9 @@ class SatguardService:
                  + scipy scalar refinement near local minima.
         """
         start_time = time.time()
-        now = datetime.now(timezone.utc)
+        now = base_time if base_time is not None else datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
 
         # 1. Fetch active primary satellites (the fleet) with their latest TLEs
         try:

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Clock, RefreshCw, ShieldAlert } from "lucide-react";
+import { Clock, RefreshCw, RotateCcw, ShieldAlert } from "lucide-react";
 
 import { AlertDetailDialog } from "@/components/alerts/AlertDetailDialog";
 import { RiskBadge } from "@/components/dashboard/RiskBadge";
@@ -39,11 +39,12 @@ const LOOKAHEAD_OPTIONS = [
 ];
 
 export function AlertsTable() {
-  const { alerts, isLoading, isScreening, triggerScreening, updateAlertStatus } = useAlerts();
+  const { alerts, isLoading, isScreening, triggerScreening, updateAlertStatus, resetSimulatedAlerts } = useAlerts();
   const [riskFilter, setRiskFilter] = useState<RiskLevel | "all">("all");
   const [scopeFilter, setScopeFilter] = useState<ScreeningScope | "all">("all");
   const [selectedHorizon, setSelectedHorizon] = useState<number>(336);
   const [selected, setSelected] = useState<ConjunctionAlert | null>(null);
+  const [isResetting, setIsResetting] = useState(false);
 
   const filtered = useMemo(() => {
     let rows = alerts;
@@ -101,7 +102,7 @@ export function AlertsTable() {
           </div>
         </div>
 
-        {/* Screening Horizon Selector and Run Button */}
+        {/* Screening Horizon Selector, Reset Simulated, and Run Button */}
         <div className="flex items-center gap-2">
           <div className="flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-xs">
             <Clock className="h-3.5 w-3.5 text-muted-foreground" />
@@ -122,8 +123,27 @@ export function AlertsTable() {
           <Button
             size="sm"
             variant="outline"
+            onClick={async () => {
+              setIsResetting(true);
+              try {
+                await resetSimulatedAlerts();
+              } finally {
+                setIsResetting(false);
+              }
+            }}
+            disabled={isResetting || isScreening}
+            title="Undo and reset simulated alerts to fresh current dates"
+            className="h-8 gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+          >
+            <RotateCcw className={cn("h-3.5 w-3.5", isResetting && "animate-spin text-primary")} />
+            <span>{isResetting ? "Resetting…" : "Reset Simulated"}</span>
+          </Button>
+
+          <Button
+            size="sm"
+            variant="outline"
             onClick={() => triggerScreening(selectedHorizon)}
-            disabled={isScreening}
+            disabled={isScreening || isResetting}
             className="h-8 gap-1.5 text-xs font-medium"
           >
             <RefreshCw className={cn("h-3.5 w-3.5", isScreening && "animate-spin text-primary")} />

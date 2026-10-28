@@ -155,7 +155,8 @@ async def test_satguard_crossing_screening():
 
     db.execute.side_effect = mock_execute
 
-    metrics = await service.screen_all(lookahead_hours=120.0, step_size_s=60, miss_dist_threshold_km=50.0)
+    t0_ref = datetime(2026, 9, 9, 8, 0, 0, tzinfo=timezone.utc)
+    metrics = await service.screen_all(lookahead_hours=120.0, step_size_s=60, miss_dist_threshold_km=50.0, base_time=t0_ref)
 
     assert metrics["events_created"] == 1
     assert db.add.called
@@ -203,7 +204,7 @@ async def test_satguard_tca_stability_across_repeated_runs():
     sat2.tle_records = [TLERecord(line1=tle2_1, line2=tle2_2, epoch=datetime.now(timezone.utc))]
 
     # Run 1 at T0
-    t0 = datetime.now(timezone.utc)
+    t0 = datetime(2026, 9, 9, 8, 0, 0, tzinfo=timezone.utc)
     added_alerts = []
 
     def mock_execute_run1(stmt, *args, **kwargs):
@@ -226,7 +227,7 @@ async def test_satguard_tca_stability_across_repeated_runs():
     db.execute.side_effect = mock_execute_run1
     db.add.side_effect = lambda obj: added_alerts.append(obj)
 
-    metrics1 = await service.screen_all(lookahead_hours=120.0, step_size_s=60)
+    metrics1 = await service.screen_all(lookahead_hours=120.0, step_size_s=60, base_time=t0)
 
     initial_alert = next(a for a in added_alerts if isinstance(a, ConjunctionAlert))
     initial_tca = initial_alert.tca
@@ -274,13 +275,8 @@ async def test_satguard_tca_stability_across_repeated_runs():
     db.execute.side_effect = mock_execute_run2
     added_alerts.clear()
 
-    # In Run 2, datetime.now() returns t1
-    with patch("app.services.satguard_service.datetime") as mock_dt:
-        mock_dt.now.return_value = t1
-        mock_dt.side_effect = lambda *args, **kwargs: datetime(*args, **kwargs)
-        mock_dt.fromtimestamp = datetime.fromtimestamp
-        mock_dt.combine = datetime.combine
-        metrics2 = await service.screen_all(lookahead_hours=120.0, step_size_s=60)
+    # In Run 2, pass base_time=t1
+    metrics2 = await service.screen_all(lookahead_hours=120.0, step_size_s=60, base_time=t1)
 
     # 1. TCA must be UNCHANGED (physical event point in time preserved)
     tca_drift_seconds = abs((existing_alert.tca - initial_tca).total_seconds())

@@ -299,33 +299,53 @@ const BASE_SIMULATED_DATA: SimulatedItem[] = [
 ];
 
 const STORAGE_KEY_ANCHOR = "orbita_alert_anchor_epoch_ms";
+const MAX_ANCHOR_AGE_MS = 24 * 3600 * 1000; // 24 hours anchor stability window
 
-function getAnchorEpochMs(): number {
+function getAnchorEpochMs(forceReset = false): number {
+  const now = Date.now();
   if (typeof window !== "undefined" && window.localStorage) {
     try {
-      const stored = window.localStorage.getItem(STORAGE_KEY_ANCHOR);
-      if (stored) {
-        const parsed = parseInt(stored, 10);
-        if (!isNaN(parsed) && parsed > 0) {
-          return parsed;
+      if (!forceReset) {
+        const stored = window.localStorage.getItem(STORAGE_KEY_ANCHOR);
+        if (stored) {
+          const parsed = parseInt(stored, 10);
+          // Anchor is valid if it exists, is not in the future, and was created within the last 24h
+          // Also ensure that even the earliest simulated alert (7.0 days out) is still comfortably in the future
+          const isFresh =
+            !isNaN(parsed) &&
+            parsed > 0 &&
+            now >= parsed &&
+            now - parsed < MAX_ANCHOR_AGE_MS &&
+            parsed + 7.0 * 86_400_000 > now;
+
+          if (isFresh) {
+            return parsed;
+          }
         }
       }
-      const current = Date.now();
-      window.localStorage.setItem(STORAGE_KEY_ANCHOR, String(current));
-      return current;
+      window.localStorage.setItem(STORAGE_KEY_ANCHOR, String(now));
+      return now;
     } catch {
-      // Ignore storage errors and use fallback
+      // Ignore storage errors and use current time
     }
   }
-  return 1788912000000; // Fixed fallback reference epoch
+  return now;
+}
+
+/**
+ * Resets / undoes any existing stored anchor and produces simulated collision alerts
+ * strictly anchored to the current timestamp (7.0 to 14.0 days ahead of now).
+ */
+export function resetSimulatedAlerts(): ConjunctionAlert[] {
+  return generateSimulatedAlerts(true);
 }
 
 /**
  * Produces simulated collision alerts with fixed, immutable absolute TCAs
- * anchored to the initial generation epoch so countdowns tick down accurately.
+ * anchored to the current active session epoch so countdowns tick down accurately.
  */
-export function generateSimulatedAlerts(): ConjunctionAlert[] {
-  const anchorMs = getAnchorEpochMs();
+export function generateSimulatedAlerts(forceReset = false): ConjunctionAlert[] {
+  const anchorMs = getAnchorEpochMs(forceReset);
   const createdDate = new Date(anchorMs).toISOString();
 
   return BASE_SIMULATED_DATA.map((item, idx) => {

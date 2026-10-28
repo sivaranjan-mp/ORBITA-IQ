@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Tuple, Union
 import uuid
-from sqlalchemy import delete
+from sqlalchemy import delete, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
@@ -38,13 +38,28 @@ class AlertService:
         self.session = session
         self.repository = AlertsRepository(session)
 
-    async def seed_simulated_alerts(self) -> List[ConjunctionAlert]:
-        # If alerts already exist in the database, return them to maintain fixed historical TCAs
-        existing = await self.repository.get_all_conjunction_alerts()
-        if existing:
-            return existing
-
+    async def seed_simulated_alerts(self, force: bool = False) -> List[ConjunctionAlert]:
         now = datetime.now(timezone.utc)
+        existing = await self.repository.get_all_conjunction_alerts()
+        if existing and not force:
+            future_alerts = [
+                a for a in existing
+                if (a.tca if a.tca.tzinfo else a.tca.replace(tzinfo=timezone.utc)) >= now
+            ]
+            if len(future_alerts) >= 15:
+                return existing
+
+        # Purge expired or prior simulated alerts to guarantee fresh dates strictly into the future
+        await self.session.execute(
+            delete(ConjunctionAlert).where(
+                or_(
+                    ConjunctionAlert.detected_by == "satguard_simulated",
+                    ConjunctionAlert.tca < now,
+                )
+            )
+        )
+        await self.session.commit()
+
         created_alerts = []
         for idx, item in enumerate(SIMULATED_COLLISION_DATA):
             per_pair_sec_offset = ((item["a_norad"] * 73 + item["b_norad"] * 31 + idx * 137) % 86400) / 100.0
@@ -106,10 +121,18 @@ class AlertService:
         return await self.repository.get_all_conjunction_alerts()
 
     async def get_all_alerts(self) -> List[Union[ConjunctionAlert, Alert]]:
+        now = datetime.now(timezone.utc)
         try:
             alerts = await self.repository.get_all_conjunction_alerts()
             if alerts:
-                return alerts
+                future_alerts = [
+                    a for a in alerts
+                    if (a.tca if a.tca.tzinfo else a.tca.replace(tzinfo=timezone.utc)) >= now
+                ]
+                if future_alerts:
+                    return alerts
+                # If all existing conjunction alerts have passed, automatically re-seed for current dates
+                return await self.seed_simulated_alerts(force=True)
         except Exception:
             pass
 
@@ -119,7 +142,7 @@ class AlertService:
 
         # Automatically seed and return simulated 7-14 day alerts
         try:
-            return await self.seed_simulated_alerts()
+            return await self.seed_simulated_alerts(force=True)
         except Exception:
             return []
 

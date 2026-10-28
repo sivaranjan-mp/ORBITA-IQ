@@ -531,20 +531,22 @@ async def seed_mock_alerts(
 
 
 @router.post("/seed-simulated", response_model=List[ConjunctionAlertResponse])
+@router.post("/reset-simulated", response_model=List[ConjunctionAlertResponse])
+@router.post("/undo-simulated", response_model=List[ConjunctionAlertResponse])
 async def seed_simulated_fleet_alerts(
     current_user: UserProfile = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Seeds simulated collision alerts for 15-23 satellites with collision dates
-    between 7 and 14 days, and risk levels medium and low.
+    Seeds, resets, or undoes simulated collision alerts for satellites with collision dates
+    between 7 and 14 days into the future from current time.
     """
     await db.execute(delete(ConjunctionAlert))
     await db.commit()
 
     service = AlertService(db)
-    created = await service.seed_simulated_alerts()
-    return [_format_alert(a) for a in created]
+    created = await service.seed_simulated_alerts(force=True)
+    return await _format_alerts_with_quality(created, db)
 
 
 @router.post("/{alert_id}/maneuver-candidates", response_model=ManeuverGenerationResponse)
