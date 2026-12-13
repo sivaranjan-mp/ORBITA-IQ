@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -268,7 +269,7 @@ async def get_alert_history(
     service = AlertService(db)
     items, total = await service.get_alert_history(page=page, limit=limit, alert_id=alert_id)
 
-    profiles_lookup = _get_profiles_lookup()
+    profiles_lookup = await run_in_threadpool(_get_profiles_lookup)
     formatted = [
         _format_history_item(h, profiles_lookup, current_user)
         for h in items

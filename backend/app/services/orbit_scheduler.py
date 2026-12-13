@@ -14,7 +14,7 @@ from app.models.catalog import CatalogSatellite
 from app.models.enums import SatelliteStatus
 from app.models.satellites import OrbitState, Satellite
 from app.services.celestrak_service import fetch_tle_by_norad_id
-from app.services.sgp4_service import propagate_tle
+from app.services.sgp4_service import propagate_tle, tle_epoch
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +92,10 @@ async def update_orbit_states():
 
                     state = propagate_tle(line1, line2, now)
                     if state:
+                        # propagate_tle reports the time it propagated TO. orbit_state.epoch (surfaced as
+                        # lastTleEpoch and used by the globe to advance mean anomaly) must be the TLE's own
+                        # epoch, otherwise a months-old TLE looks minutes old.
+                        state["epoch"] = tle_epoch(line1)
                         computed_states[sat.id] = state
 
                 except Exception as e:
@@ -203,7 +207,7 @@ def init_scheduler():
         id='run_screening_job', replace_existing=True
     )
     scheduler.add_job(
-        run_catalog_sync_job, 'interval', hours=12,
+        run_catalog_sync_job, 'interval', hours=3,  # CelesTrak GP data refreshes ~every 2 h; do not poll faster
         id='catalog_sync_job', replace_existing=True
     )
     scheduler.start()

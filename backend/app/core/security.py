@@ -30,7 +30,8 @@ jwks_url = f"{settings.supabase_url}/auth/v1/.well-known/jwks.json"
 # performs one refetch attempt if it encounters an unrecognized 'kid' in a token.
 # Transient network failures during refetch will raise a connection error, but
 # importantly will NOT wipe the last known successful cache.
-jwks_client = PyJWKClient(jwks_url, cache_keys=True)
+# timeout: a hung JWKS fetch must not occupy a worker thread indefinitely.
+jwks_client = PyJWKClient(jwks_url, cache_keys=True, timeout=10)
 
 
 class TokenError(Exception):

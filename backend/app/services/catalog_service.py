@@ -389,6 +389,14 @@ class CatalogService:
                         await db.merge(item)
                     await db.commit()
 
+            # Copy any newer catalog TLEs into the fleet's tle_records so propagation and conjunction
+            # screening stop running on aging elements. A failure here must not fail the catalog sync.
+            try:
+                from app.services.tle_refresh_service import refresh_fleet_tles
+                await refresh_fleet_tles()
+            except Exception as refresh_err:
+                logger.exception(f"Fleet TLE refresh after catalog sync failed: {refresh_err}")
+
             sync_tracker.processed = synced_count
             sync_tracker.synced_count = synced_count
             sync_tracker.percent = 100

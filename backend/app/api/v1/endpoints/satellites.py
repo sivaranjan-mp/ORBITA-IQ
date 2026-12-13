@@ -3,7 +3,8 @@ import logging
 import time
 from typing import List, Optional
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.session import get_db
 from app.dependencies import get_current_user
@@ -116,7 +117,7 @@ def _format_satellite_response(sat: Satellite, owner_name: Optional[str] = None)
 
         if line1 and line2:
             from datetime import datetime, timezone
-            from app.services.sgp4_service import propagate_tle
+            from app.services.sgp4_service import propagate_tle, tle_epoch
             now_utc = datetime.now(timezone.utc)
             state = propagate_tle(line1, line2, now_utc)
             if state:
@@ -128,7 +129,7 @@ def _format_satellite_response(sat: Satellite, owner_name: Optional[str] = None)
                     "inclinationDeg": state["inclination_deg"],
                     "periodMinutes": state["period_minutes"],
                     "eccentricity": state["eccentricity"],
-                    "lastTleEpoch": state["epoch"],
+                    "lastTleEpoch": tle_epoch(line1),  # TLE epoch, not the propagation time
                     "raanDeg": state["raan_deg"],
                     "meanAnomalyDeg": state["mean_anomaly_deg"],
                 })
@@ -149,25 +150,33 @@ def _format_satellite_response(sat: Satellite, owner_name: Optional[str] = None)
 
 
 @router.get("/debug/celestrak")
-async def debug_celestrak(norad_id: int = 25544):
+async def debug_celestrak(
+    norad_id: int = Query(25544, ge=1, le=999_999_999),
+    current_user: UserProfile = Depends(get_current_user),
+):
     """
-    Temporary debug endpoint to test CelesTrak connection directly and in isolation.
+    Admin-only diagnostic: tests the CelesTrak connection from this host (e.g. to detect cloud-IP blocking).
+    Previously unauthenticated, which let anyone use the server to hit CelesTrak and risk an IP ban.
     """
+    if current_user.role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only admins can run CelesTrak diagnostics")
+
     url = f"https://celestrak.org/NORAD/elements/gp.php?CATNR={norad_id}&FORMAT=tle"
     try:
         async with httpx.AsyncClient(headers=CELESTRAK_HEADERS) as client:
             response = await client.get(url, timeout=10.0)
             return {
                 "status_code": response.status_code,
-                "headers": dict(response.headers),
+                "content_type": response.headers.get("content-type"),
+                "retry_after": response.headers.get("retry-after"),
                 "text_snippet": response.text[:300],
-                "url": url
+                "url": url,
             }
     except Exception as exc:
         return {
             "error_type": type(exc).__name__,
             "error_message": str(exc),
-            "url": url
+            "url": url,
         }
 
 
@@ -184,7 +193,7 @@ async def list_satellites(
     else:
         satellites = await service.get_all_satellites()
         
-    profiles_map = _get_owner_profiles_map()
+    profiles_map = await run_in_threadpool(_get_owner_profiles_map)
     return [
         _format_satellite_response(
             sat,
@@ -205,7 +214,7 @@ async def get_satellite(
     sat = await service.get_satellite_by_id(id)
     if not sat:
         raise HTTPException(status_code=404, detail="Satellite not found")
-    profiles_map = _get_owner_profiles_map()
+    profiles_map = await run_in_threadpool(_get_owner_profiles_map)
     owner_name = profiles_map.get((sat.owner_org or "").strip().upper()) or (
         current_user.full_name if (sat.owner_org or "").strip().upper() == current_user.employee_id.strip().upper() else None
     )
@@ -396,7 +405,7 @@ async def update_satellite(
     service = SatelliteService(db)
     try:
         sat = await service.update_satellite(id, request)
-        profiles_map = _get_owner_profiles_map()
+        profiles_map = await run_in_threadpool(_get_owner_profiles_map)
         owner_name = profiles_map.get((sat.owner_org or "").strip().upper())
         return _format_satellite_response(sat, owner_name=owner_name)
     except ValueError as e:

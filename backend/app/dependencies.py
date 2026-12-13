@@ -12,6 +12,7 @@ require_role(*roles):
         Depends(require_role("admin", "operator"))
 """
 from fastapi import Depends, HTTPException, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.core.security import TokenError, decode_access_token
@@ -23,13 +24,26 @@ bearer_scheme = HTTPBearer(auto_error=True)
 PROFILE_COLUMNS = "id, employee_id, full_name, role, department, is_active, last_login_at"
 
 
+def _load_profile(user_id: str):
+    """Blocking Supabase lookup. Always run via run_in_threadpool, never directly on the event loop."""
+    admin = get_admin_client()
+    return (
+        admin.table("profiles")
+        .select(PROFILE_COLUMNS)
+        .eq("id", user_id)
+        .maybe_single()
+        .execute()
+    )
+
+
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
 ) -> UserProfile:
     token = credentials.credentials
 
     try:
-        payload = decode_access_token(token)
+        # decode_access_token may fetch the JWKS over the network (blocking), so keep it off the event loop.
+        payload = await run_in_threadpool(decode_access_token, token)
     except TokenError as e:
         import logging
         logging.getLogger(__name__).error(f"JWT Validation failed: {e}")
@@ -44,14 +58,7 @@ async def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token payload.")
 
-    admin = get_admin_client()
-    result = (
-        admin.table("profiles")
-        .select(PROFILE_COLUMNS)
-        .eq("id", user_id)
-        .maybe_single()
-        .execute()
-    )
+    result = await run_in_threadpool(_load_profile, user_id)
 
     if not result or not result.data:
         raise HTTPException(

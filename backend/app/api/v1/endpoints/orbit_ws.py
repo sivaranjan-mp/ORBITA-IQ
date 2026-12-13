@@ -1,4 +1,5 @@
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query, status
+from fastapi.concurrency import run_in_threadpool
 from app.core.security import decode_access_token, TokenError
 from typing import List, Dict
 import logging
@@ -50,7 +51,7 @@ async def orbit_websocket_endpoint(websocket: WebSocket, token: str = Query(None
         return
     
     try:
-        decode_access_token(token)
+        await run_in_threadpool(decode_access_token, token)
     except TokenError as e:
         logger.error(f"WebSocket auth failed: {e}")
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
