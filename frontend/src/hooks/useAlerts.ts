@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { apiClient } from "@/lib/apiClient";
-import { generateSimulatedAlerts, resetSimulatedAlerts as resetSimulatedAlertsData } from "@/lib/simulatedAlerts";
 import { supabase } from "@/lib/supabaseClient";
 import type { AlertStatus, ConjunctionAlert } from "@/types/alert";
 
@@ -39,9 +38,8 @@ async function executeFetchAlerts(force = false): Promise<ConjunctionAlert[]> {
     if (cachedAlerts && cachedAlerts.length > 0) {
       return cachedAlerts;
     }
-    const simulated = generateSimulatedAlerts();
-    notifyListeners(simulated);
-    return simulated;
+    notifyListeners([]);
+    return [];
   }
 
   inFlightRequest = (async () => {
@@ -49,12 +47,7 @@ async function executeFetchAlerts(force = false): Promise<ConjunctionAlert[]> {
       const { data } = await apiClient.get<ConjunctionAlert[]>("/alerts", { timeout: 10000 });
       failureCount = 0; // Reset error count on successful response
 
-      let resultAlerts: ConjunctionAlert[];
-      if (Array.isArray(data) && data.length > 0) {
-        resultAlerts = data;
-      } else {
-        resultAlerts = generateSimulatedAlerts();
-      }
+      const resultAlerts = Array.isArray(data) ? data : [];
       notifyListeners(resultAlerts);
       return resultAlerts;
     } catch (err) {
@@ -66,10 +59,12 @@ async function executeFetchAlerts(force = false): Promise<ConjunctionAlert[]> {
         err instanceof Error ? err.message : err
       );
 
-      // Return existing cached alerts or fallback simulation without throwing to caller
-      const fallback = cachedAlerts && cachedAlerts.length > 0 ? cachedAlerts : generateSimulatedAlerts();
-      notifyListeners(fallback);
-      return fallback;
+      if (cachedAlerts && cachedAlerts.length > 0) {
+        notifyListeners(cachedAlerts);
+        return cachedAlerts;
+      }
+      notifyListeners([]);
+      throw err;
     } finally {
       inFlightRequest = null;
     }
@@ -79,7 +74,7 @@ async function executeFetchAlerts(force = false): Promise<ConjunctionAlert[]> {
 }
 
 export function useAlerts() {
-  const [alerts, setAlerts] = useState<ConjunctionAlert[]>(() => cachedAlerts || generateSimulatedAlerts());
+  const [alerts, setAlerts] = useState<ConjunctionAlert[]>(() => cachedAlerts || []);
   const [isLoading, setIsLoading] = useState(false);
   const [isScreening, setIsScreening] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -122,42 +117,11 @@ export function useAlerts() {
   }, [fetchAlerts]);
 
   const updateAlertStatus = useCallback(async (alertId: string, status: AlertStatus) => {
-    try {
-      if (!alertId.startsWith("sim-alert-")) {
-        const { data } = await apiClient.put<ConjunctionAlert>(`/alerts/${alertId}/status`, { status });
-        const updated = alerts.map((a) => (a.id === alertId ? data : a));
-        notifyListeners(updated);
-        return data;
-      }
-    } catch (err) {
-      console.warn(`[useAlerts] API status update failed for ${alertId}, applying locally:`, err);
-    }
-
-    // Local in-memory update for simulated alerts or offline/fallback mode
-    const existing = alerts.find((a) => a.id === alertId);
-    if (existing) {
-      const updatedItem: ConjunctionAlert = {
-        ...existing,
-        status,
-        computedAt: new Date().toISOString(),
-      };
-      const updated = alerts.map((a) => (a.id === alertId ? updatedItem : a));
-      notifyListeners(updated);
-      return updatedItem;
-    }
-    throw new Error(`Alert ${alertId} not found`);
+    const { data } = await apiClient.put<ConjunctionAlert>(`/alerts/${alertId}/status`, { status });
+    const updated = alerts.map((a) => (a.id === alertId ? data : a));
+    notifyListeners(updated);
+    return data;
   }, [alerts]);
-
-  const resetSimulatedAlerts = useCallback(async () => {
-    try {
-      await apiClient.post("/alerts/reset-simulated");
-    } catch {
-      // Backend may be offline or in mock mode; fall back gracefully
-    }
-    const fresh = resetSimulatedAlertsData();
-    notifyListeners(fresh);
-    return fresh;
-  }, []);
 
   useEffect(() => {
     // Initial fetch (honors deduplication if sibling components mount concurrently)
@@ -201,6 +165,5 @@ export function useAlerts() {
     refetch: (showLoading: boolean = true) => fetchAlerts(showLoading, true),
     triggerScreening,
     updateAlertStatus,
-    resetSimulatedAlerts,
   };
 }

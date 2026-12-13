@@ -1,22 +1,18 @@
 import logging
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.concurrency import run_in_threadpool
-from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import get_settings
 from app.core.constants import DEFAULT_LOOKAHEAD_HOURS
 from app.core.supabase_client import get_admin_client
 from app.db.session import get_db
 from app.dependencies import get_current_user
 from app.models.alerts import Alert, AlertStatusHistory, ConjunctionAlert
-from app.models.enums import SatelliteStatus
-from app.models.satellites import Satellite, TLERecord
 from app.schemas.alerts import (
     AlertStatusHistoryListResponse,
     AlertStatusHistoryResponse,
@@ -335,219 +331,6 @@ async def trigger_screening(
         stage1Survivors=metrics.get("stage1_survivors", 0),
         durationSeconds=metrics.get("duration_seconds", 0.0),
     )
-
-
-@router.post("/seed-synthetic", response_model=List[ConjunctionAlertResponse])
-async def seed_synthetic_conjunction(
-    current_user: UserProfile = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    Seeds a test pair of objects (e.g. STARLETTE vs synthetic companion) with known
-    close approach inside the 5-day window for pipeline validation.
-    """
-    if current_user.role not in ("admin", "operator"):
-        raise HTTPException(status_code=403, detail="Insufficient permissions")
-
-    now = datetime.now(timezone.utc)
-    tca_test = now + timedelta(hours=18.5)
-
-    alert = ConjunctionAlert(
-        satellite_a_norad_id=25544,
-        satellite_a_name="ISS (ZARYA)",
-        satellite_b_norad_id=99001,
-        satellite_b_name="SYNTHETIC-DEB-ALPHA",
-        screening_scope="fleet_vs_catalog",
-        tca=tca_test,
-        miss_distance_km=0.42,
-        miss_distance_m=420.0,
-        relative_velocity_km_s=0.08,
-        probability=0.00045,
-        risk_level="critical",
-        status="open",
-        detected_by="satguard_synthetic_test",
-        relative_position_x=0.08,
-        relative_position_y=0.40,
-        relative_position_z=-0.08,
-        relative_velocity_x=0.001,
-        relative_velocity_y=-0.002,
-        relative_velocity_z=0.0005,
-        radial_separation_km=0.08,
-        along_track_separation_km=0.40,
-        cross_track_separation_km=-0.08,
-        relative_velocity_angle_deg=0.002,
-        relative_inclination_deg=0.001,
-        encounter_geometry="co-orbital",
-        computed_at=now,
-    )
-    db.add(alert)
-    await db.commit()
-
-    service = AlertService(db)
-    alerts = await service.get_all_alerts()
-    return [_format_alert(a) for a in alerts]
-
-
-@router.post("/seed", response_model=List[ConjunctionAlertResponse])
-async def seed_mock_alerts(
-    current_user: UserProfile = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    if current_user.role not in ("admin", "operator"):
-        raise HTTPException(status_code=403, detail="Insufficient permissions")
-
-    settings = get_settings()
-    if settings.environment != "development":
-        raise HTTPException(
-            status_code=403, detail="Mock data is only available in development mode"
-        )
-
-    now = datetime.now(timezone.utc)
-    def hours(h): return (now + timedelta(hours=h))
-
-    mock_alerts = [
-        ConjunctionAlert(
-            satellite_a_norad_id=25544,
-            satellite_a_name="ISS (ZARYA)",
-            satellite_b_norad_id=33591,
-            satellite_b_name="COSMOS 2251 DEB",
-            screening_scope="fleet_vs_catalog",
-            tca=hours(6.2),
-            miss_distance_km=0.34,
-            miss_distance_m=340.0,
-            relative_velocity_km_s=14.2,
-            probability=0.00042,
-            risk_level="critical",
-            status="open",
-            detected_by="satguard",
-            relative_position_x=0.12,
-            relative_position_y=0.28,
-            relative_position_z=-0.15,
-            relative_velocity_x=3.2,
-            relative_velocity_y=9.8,
-            relative_velocity_z=9.7,
-            radial_separation_km=0.12,
-            along_track_separation_km=0.28,
-            cross_track_separation_km=-0.15,
-            relative_velocity_angle_deg=92.4,
-            relative_inclination_deg=74.1,
-            encounter_geometry="crossing",
-            computed_at=now,
-        ),
-        ConjunctionAlert(
-            satellite_a_norad_id=48274,
-            satellite_a_name="STARLINK-3011",
-            satellite_b_norad_id=29657,
-            satellite_b_name="FENGYUN 1C DEB",
-            screening_scope="fleet_vs_catalog",
-            tca=hours(14.8),
-            miss_distance_km=1.12,
-            miss_distance_m=1120.0,
-            relative_velocity_km_s=12.8,
-            probability=0.000037,
-            risk_level="high",
-            status="monitoring",
-            detected_by="satguard",
-            relative_position_x=-0.25,
-            relative_position_y=0.95,
-            relative_position_z=0.52,
-            relative_velocity_x=4.1,
-            relative_velocity_y=7.2,
-            relative_velocity_z=9.8,
-            radial_separation_km=-0.25,
-            along_track_separation_km=0.95,
-            cross_track_separation_km=0.52,
-            relative_velocity_angle_deg=84.2,
-            relative_inclination_deg=58.7,
-            encounter_geometry="crossing",
-            computed_at=now,
-        ),
-        ConjunctionAlert(
-            satellite_a_norad_id=43013,
-            satellite_a_name="NOAA-20",
-            satellite_b_norad_id=22285,
-            satellite_b_name="SL-16 R/B",
-            screening_scope="fleet_vs_catalog",
-            tca=hours(28.4),
-            miss_distance_km=2.87,
-            miss_distance_m=2870.0,
-            relative_velocity_km_s=9.6,
-            probability=0.0000041,
-            risk_level="medium",
-            status="monitoring",
-            detected_by="cdm_upload",
-            relative_position_x=0.82,
-            relative_position_y=2.45,
-            relative_position_z=-1.24,
-            relative_velocity_x=2.1,
-            relative_velocity_y=6.4,
-            relative_velocity_z=6.8,
-            radial_separation_km=0.82,
-            along_track_separation_km=2.45,
-            cross_track_separation_km=-1.24,
-            relative_velocity_angle_deg=67.8,
-            relative_inclination_deg=42.3,
-            encounter_geometry="crossing",
-            computed_at=now,
-        ),
-        ConjunctionAlert(
-            satellite_a_norad_id=25544,
-            satellite_a_name="ISS (ZARYA)",
-            satellite_b_norad_id=48274,
-            satellite_b_name="TIANGONG",
-            screening_scope="fleet_vs_fleet",
-            tca=hours(82.1),
-            miss_distance_km=32.4,
-            miss_distance_m=32400.0,
-            relative_velocity_km_s=7.5,
-            probability=0.0000001,
-            risk_level="low",
-            status="open",
-            detected_by="satguard",
-            relative_position_x=4.2,
-            relative_position_y=28.1,
-            relative_position_z=15.6,
-            relative_velocity_x=1.8,
-            relative_velocity_y=5.2,
-            relative_velocity_z=4.9,
-            radial_separation_km=4.2,
-            along_track_separation_km=28.1,
-            cross_track_separation_km=15.6,
-            relative_velocity_angle_deg=52.1,
-            relative_inclination_deg=9.8,
-            encounter_geometry="crossing",
-            computed_at=now,
-        ),
-    ]
-
-    await db.execute(delete(ConjunctionAlert))
-    for alert in mock_alerts:
-        db.add(alert)
-
-    await db.commit()
-
-    service = AlertService(db)
-    alerts = await service.get_all_alerts()
-    return [_format_alert(a) for a in alerts]
-
-
-@router.post("/seed-simulated", response_model=List[ConjunctionAlertResponse])
-@router.post("/reset-simulated", response_model=List[ConjunctionAlertResponse])
-@router.post("/undo-simulated", response_model=List[ConjunctionAlertResponse])
-async def seed_simulated_fleet_alerts(
-    current_user: UserProfile = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    Seeds, resets, or undoes simulated collision alerts for satellites with collision dates
-    between 7 and 14 days into the future from current time.
-    """
-    await db.execute(delete(ConjunctionAlert))
-    await db.commit()
-
-    service = AlertService(db)
-    created = await service.seed_simulated_alerts(force=True)
-    return await _format_alerts_with_quality(created, db)
 
 
 @router.post("/{alert_id}/maneuver-candidates", response_model=ManeuverGenerationResponse)
