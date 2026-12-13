@@ -8,8 +8,18 @@ import type { Satellite, SatelliteRefreshResponse } from "@/types/satellite";
 
 const MOCK_SATELLITES: Satellite[] = DEFAULT_SATELLITES;
 
-const SYNC_CYCLE_SECONDS = 10;
+const SYNC_CYCLE_SECONDS = 30;
 const MANUAL_COOLDOWN_SECONDS = 30;
+
+const inFlightSatellites: Partial<Record<"mine" | "all", Promise<Satellite[]>>> = {};
+const satLastErrorAt: Record<"mine" | "all", number> = { mine: 0, all: 0 };
+const satFailureCount: Record<"mine" | "all", number> = { mine: 0, all: 0 };
+
+function getSatBackoffMs(scope: "mine" | "all"): number {
+  const count = satFailureCount[scope];
+  if (count === 0) return 0;
+  return Math.min(60000, 10000 * Math.pow(2, count - 1));
+}
 
 function areSatellitesEqual(a: Satellite[], b: Satellite[]): boolean {
   if (a.length !== b.length) return false;
@@ -64,12 +74,33 @@ export function useSatellites(scope: "mine" | "all" = "mine") {
   const [orbitRefreshError, setOrbitRefreshError] = useState<string | null>(null);
 
   const fetchSatellites = useCallback(
-    async (silent = false) => {
+    async (silent = false, force = false) => {
+      const cooldown = getSatBackoffMs(scope);
+      if (!force && satFailureCount[scope] > 0 && Date.now() - satLastErrorAt[scope] < cooldown) {
+        return;
+      }
+
       if (satellitesRef.current.length === 0 && !silent) setIsLoading(true);
       else setIsSyncing(true);
 
       try {
-        const { data } = await apiClient.get<Satellite[]>(`/satellites?scope=${scope}`);
+        if (!inFlightSatellites[scope]) {
+          inFlightSatellites[scope] = apiClient
+            .get<Satellite[]>(`/satellites?scope=${scope}`)
+            .then((res) => {
+              satFailureCount[scope] = 0;
+              return res.data;
+            })
+            .catch((err) => {
+              satFailureCount[scope]++;
+              satLastErrorAt[scope] = Date.now();
+              throw err;
+            })
+            .finally(() => {
+              delete inFlightSatellites[scope];
+            });
+        }
+        const data = await inFlightSatellites[scope]!;
         if (Array.isArray(data) && data.length > 0) {
           try {
             localStorage.setItem(`orbita_satellites_${scope}`, JSON.stringify(data));
@@ -122,7 +153,7 @@ export function useSatellites(scope: "mine" | "all" = "mine") {
       setOrbitRefreshError(null);
 
       // Immediately refetch visible satellites to load fresh propagation positions
-      await fetchSatellites(true);
+      await fetchSatellites(true, true);
       return data;
     } catch (err: unknown) {
       const axiosErr = err as AxiosError<{ detail?: string }>;
@@ -154,7 +185,7 @@ export function useSatellites(scope: "mine" | "all" = "mine") {
   // Manual Instant Refresh trigger (cached poll refetch)
   const instantSync = useCallback(() => {
     setSecondsUntilNextSync(SYNC_CYCLE_SECONDS);
-    return fetchSatellites(true);
+    return fetchSatellites(true, true);
   }, [fetchSatellites]);
 
   // Latest updated_at timestamp across loaded satellites
@@ -176,23 +207,27 @@ export function useSatellites(scope: "mine" | "all" = "mine") {
 
 
   // Initial load
+  const countdownRef = useRef(SYNC_CYCLE_SECONDS);
+
   useEffect(() => {
     let cancelled = false;
+    countdownRef.current = SYNC_CYCLE_SECONDS;
+    setSecondsUntilNextSync(SYNC_CYCLE_SECONDS);
     setIsLoading(true);
 
-    fetchSatellites(false);
+    fetchSatellites(false, true);
 
-    // 1-second cadence countdown for the 10-second sync cycle
+    // 1-second cadence countdown for the sync cycle (side-effect outside React state updater)
     const countdownInterval = setInterval(() => {
       if (cancelled) return;
-      setSecondsUntilNextSync((prev) => {
-        if (prev <= 1) {
-          // Trigger the 10s silent refresh
-          fetchSatellites(true);
-          return SYNC_CYCLE_SECONDS;
-        }
-        return prev - 1;
-      });
+      if (countdownRef.current <= 1) {
+        countdownRef.current = SYNC_CYCLE_SECONDS;
+        setSecondsUntilNextSync(SYNC_CYCLE_SECONDS);
+        fetchSatellites(true, false);
+      } else {
+        countdownRef.current -= 1;
+        setSecondsUntilNextSync(countdownRef.current);
+      }
     }, 1000);
 
     return () => {
@@ -210,7 +245,7 @@ export function useSatellites(scope: "mine" | "all" = "mine") {
     latestOrbitUpdatedAt,
     secondsUntilNextSync,
     instantSync,
-    refetch: () => fetchSatellites(false),
+    refetch: () => fetchSatellites(false, true),
     // Manual orbit propagation
     refreshFleetOrbits,
     isRefreshingOrbit,

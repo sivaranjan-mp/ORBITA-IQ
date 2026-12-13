@@ -44,7 +44,28 @@ app = FastAPI(
 )
 
 app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+
+def _cors_headers_for_request(request: Request) -> dict[str, str]:
+    """Attach CORS headers on error/rate-limit responses raised outside CORSMiddleware."""
+    origin = request.headers.get("origin")
+    if not origin:
+        return {}
+    normalized = origin.rstrip("/")
+    if "*" in settings.cors_origins:
+        return {"Access-Control-Allow-Origin": origin, "Access-Control-Allow-Credentials": "true"}
+    if normalized in settings.cors_origins or origin in settings.cors_origins:
+        return {"Access-Control-Allow-Origin": origin, "Access-Control-Allow-Credentials": "true"}
+    return {}
+
+
+@app.exception_handler(RateLimitExceeded)
+async def rate_limit_exceeded_handler(request: Request, exc: RateLimitExceeded):
+    response = _rate_limit_exceeded_handler(request, exc)
+    for k, v in _cors_headers_for_request(request).items():
+        response.headers[k] = v
+    return response
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -52,6 +73,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    max_age=3600,
 )
 
 app.include_router(api_router)
@@ -60,15 +82,10 @@ app.include_router(api_router)
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
     logger.exception(f"Unhandled exception during {request.method} {request.url}: {exc}")
-    
-    # We must include CORS headers in custom exception responses, 
-    # otherwise the browser blocks the response and hides the 500 status.
-    origin = request.headers.get("origin")
-    headers = {}
-    if origin in settings.cors_origins or "*" in settings.cors_origins:
-        headers["Access-Control-Allow-Origin"] = origin
-        headers["Access-Control-Allow-Credentials"] = "true"
-        
+
+    # Include CORS headers on unhandled 500 responses so the browser reads the status instead of masking it as CORS.
+    headers = _cors_headers_for_request(request)
+
     # Never leak internals to the client.
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

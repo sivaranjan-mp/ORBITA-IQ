@@ -29,6 +29,15 @@ class Settings(BaseSettings):
     @field_validator("cors_origins", mode="before")
     @classmethod
     def assemble_cors_origins(cls, v: Union[str, list[str]]) -> list[str]:
+        def _normalize(items: list) -> list[str]:
+            normalized = []
+            for item in items:
+                s = str(item).strip()
+                if not s:
+                    continue
+                normalized.append(s if s == "*" else s.rstrip("/"))
+            return normalized
+
         if isinstance(v, str):
             v_clean = v.strip()
             if not v_clean:
@@ -38,10 +47,12 @@ class Settings(BaseSettings):
                 try:
                     parsed = json.loads(v_clean)
                     if isinstance(parsed, list):
-                        return [str(i).strip() for i in parsed if str(i).strip()]
+                        return _normalize(parsed)
                 except json.JSONDecodeError:
                     pass
-            return [i.strip() for i in v_clean.split(",") if i.strip()]
+            return _normalize(v_clean.split(","))
+        if isinstance(v, list):
+            return _normalize(v)
         return v
 
     @model_validator(mode="after")

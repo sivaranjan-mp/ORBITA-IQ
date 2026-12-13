@@ -4,11 +4,14 @@ import { apiClient } from "@/lib/apiClient";
 import { supabase } from "@/lib/supabaseClient";
 import type { AlertStatus, ConjunctionAlert } from "@/types/alert";
 
-// Global cache, in-flight request deduplication, and backoff state
+// Global cache, in-flight request deduplication, shared polling/realtime, and backoff state
 let cachedAlerts: ConjunctionAlert[] | null = null;
 let inFlightRequest: Promise<ConjunctionAlert[]> | null = null;
 let lastErrorTimestamp = 0;
 let failureCount = 0;
+let subscriberCount = 0;
+let sharedPollInterval: ReturnType<typeof setInterval> | null = null;
+let sharedRealtimeChannel: ReturnType<typeof supabase.channel> | null = null;
 
 // Set of listeners for multi-hook instances across components
 const alertListeners = new Set<(alerts: ConjunctionAlert[]) => void>();
@@ -18,10 +21,10 @@ function notifyListeners(alerts: ConjunctionAlert[]) {
   alertListeners.forEach((listener) => listener(alerts));
 }
 
-// Compute exponential backoff cooldown in milliseconds (3s -> 6s -> 12s -> 24s -> 30s max)
+// Compute exponential backoff cooldown in milliseconds (10s -> 20s -> 40s -> 60s max)
 function getBackoffCooldownMs(): number {
   if (failureCount === 0) return 0;
-  return Math.min(30000, 3000 * Math.pow(2, failureCount - 1));
+  return Math.min(60000, 10000 * Math.pow(2, failureCount - 1));
 }
 
 async function executeFetchAlerts(force = false): Promise<ConjunctionAlert[]> {
@@ -124,35 +127,46 @@ export function useAlerts() {
   }, [alerts]);
 
   useEffect(() => {
-    // Initial fetch (honors deduplication if sibling components mount concurrently)
-    fetchAlerts(true, false);
+    const firstMount = subscriberCount === 0;
+    subscriberCount++;
 
-    // Single interval polling fallback every 20s (honoring backoff if failures occur)
-    const interval = setInterval(() => {
-      fetchAlerts(false, false);
-    }, 20000);
+    // Only initiate fetch/polling/realtime once across all mounted useAlerts() consumers
+    if (firstMount) {
+      if (!cachedAlerts) {
+        fetchAlerts(true, false);
+      }
 
-    // Supabase Realtime Subscription
-    let channel: ReturnType<typeof supabase.channel> | null = null;
-    try {
-      channel = supabase
-        .channel("conjunction_alerts_realtime")
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "conjunction_alerts" },
-          () => {
-            fetchAlerts(false, true);
-          }
-        )
-        .subscribe();
-    } catch {
-      // If realtime not enabled or offline, fallback to polling
+      sharedPollInterval = setInterval(() => {
+        fetchAlerts(false, false);
+      }, 60000);
+
+      try {
+        sharedRealtimeChannel = supabase
+          .channel("conjunction_alerts_realtime")
+          .on(
+            "postgres_changes",
+            { event: "*", schema: "public", table: "conjunction_alerts" },
+            () => {
+              fetchAlerts(false, true);
+            }
+          )
+          .subscribe();
+      } catch {
+        // If realtime not enabled or offline, fallback to polling
+      }
     }
 
     return () => {
-      clearInterval(interval);
-      if (channel) {
-        supabase.removeChannel(channel);
+      subscriberCount = Math.max(0, subscriberCount - 1);
+      if (subscriberCount === 0) {
+        if (sharedPollInterval) {
+          clearInterval(sharedPollInterval);
+          sharedPollInterval = null;
+        }
+        if (sharedRealtimeChannel) {
+          supabase.removeChannel(sharedRealtimeChannel);
+          sharedRealtimeChannel = null;
+        }
       }
     };
   }, [fetchAlerts]);
