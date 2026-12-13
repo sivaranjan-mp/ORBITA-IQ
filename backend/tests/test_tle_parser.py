@@ -1,6 +1,7 @@
 import pytest
 import logging
 from datetime import datetime, timezone
+from unittest.mock import patch
 from app.services.tle_parser import parse_tle
 from app.services.sgp4_service import propagate_tle
 from app.models.satellites import OrbitState
@@ -17,7 +18,16 @@ def test_parse_tle_valid():
         "2 25544  51.6416 261.2435 0005436 127.3562 334.8519 15.49887756444585"
     )
 
-    parsed = parse_tle(valid_tle)
+    # parse_tle() propagates to "now". This TLE is from March 2024, so against the real clock SGP4
+    # extrapolates years past the epoch and the altitude drifts around the 200 km bound below, making
+    # the test pass or fail depending on the time of day. Freeze the clock near the TLE epoch instead.
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2024, 3, 20, 14, 0, 0, tzinfo=timezone.utc)
+
+    with patch("app.services.tle_parser.datetime", _FrozenDatetime):
+        parsed = parse_tle(valid_tle)
 
     assert parsed["name"] == "ISS (ZARYA)"
     assert parsed["norad_id"] == 25544

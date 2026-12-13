@@ -34,7 +34,7 @@ class UserResponse(BaseModel):
 
 
 @router.get("", response_model=List[UserResponse])
-async def list_users(
+def list_users(
     current_user: UserProfile = Depends(require_role("admin"))
 ):
     admin = get_admin_client()
@@ -43,7 +43,7 @@ async def list_users(
 
 
 @router.post("", response_model=UserResponse)
-async def create_user(
+def create_user(
     user: UserCreate,
     current_user: UserProfile = Depends(require_role("admin"))
 ):
@@ -69,7 +69,7 @@ async def create_user(
 
 
 @router.patch("/{user_id}", response_model=UserResponse)
-async def update_user(
+def update_user(
     user_id: str,
     user_update: UserUpdate,
     current_user: UserProfile = Depends(require_role("admin"))
@@ -108,7 +108,7 @@ async def update_user(
 
 
 @router.delete("/{user_id}")
-async def deactivate_user(
+def deactivate_user(
     user_id: str,
     current_user: UserProfile = Depends(require_role("admin"))
 ):

@@ -12,6 +12,12 @@ COARSE_STEP_SECONDS = 60         # Step size for Stage 2 coarse propagation scan
 STAGE1_ALTITUDE_MARGIN_KM = 50.0 # Perigee/Apogee overlap threshold margin (Stage 1 coarse filter)
 MAX_SCREEN_MISS_DISTANCE_KM = 50.0 # Upper limit to record close approaches
 
+# Stage 2 coarse-scan candidate selection. The nearest 60 s sample can be far from the true
+# closest point (LEO relative speeds reach ~15 km/s), so candidates are selected by extrapolating
+# each sampled local minimum, not by comparing the raw sampled distance with the 50 km threshold.
+COARSE_CURVATURE_MARGIN_KM = 50.0   # Allowance for orbital curvature over one coarse step (~30 km worst case)
+MAX_RELATIVE_SPEED_KM_S = 16.0      # Upper bound on LEO relative speed (retrograde crossing ~15.5 km/s)
+
 # Conjunction Risk Level Thresholds (Miss Distance in km)
 # | Miss Distance | Risk Level |
 # | < 1 km        | Critical   |

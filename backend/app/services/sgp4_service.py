@@ -1,6 +1,6 @@
 import logging
 import math
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Dict, Optional, Tuple
 from sgp4.api import Satrec
 
@@ -10,6 +10,19 @@ logger = logging.getLogger(__name__)
 EARTH_RADIUS_KM = 6378.137
 FLATTENING = 1.0 / 298.257223563
 ECCENTRICITY_SQ = 2 * FLATTENING - FLATTENING ** 2
+
+
+def tle_epoch(line1: str) -> datetime:
+    """
+    Returns the epoch (UTC) encoded in TLE line 1 (columns 19-32).
+
+    This is the time the orbital elements are valid for. It is NOT the time a state was
+    propagated to, and it is what ``lastTleEpoch`` must report so staleness is visible.
+    """
+    year_2d = int(line1[18:20])
+    day_of_year = float(line1[20:32])
+    full_year = 2000 + year_2d if year_2d < 57 else 1900 + year_2d
+    return datetime(full_year, 1, 1, tzinfo=timezone.utc) + timedelta(days=day_of_year - 1.0)
 
 
 def compute_gmst(dt: datetime) -> float:

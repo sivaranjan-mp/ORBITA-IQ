@@ -15,7 +15,7 @@ class CDMUploadRequest(BaseModel):
 
 
 @router.post("/upload")
-async def upload_cdm(request: CDMUploadRequest, current_user: UserProfile = Depends(get_current_user)):
+def upload_cdm(request: CDMUploadRequest, current_user: UserProfile = Depends(get_current_user)):
     # Verify user is admin or operator
     if current_user.role not in ["admin", "operator"]:
         raise HTTPException(

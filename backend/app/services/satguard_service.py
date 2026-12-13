@@ -26,6 +26,7 @@ from app.models.conjunctions import ConjunctionEvent
 from app.models.enums import AlertState, ConjunctionStatus, RiskLevel, SatelliteStatus
 from app.models.satellites import Satellite
 from app.services.conjunction_engine import ConjunctionEngine
+from app.services.coarse_scan import find_close_approach_candidates
 from app.services.probability_engine import ProbabilityEngine
 from app.services.relative_geometry import compute_relative_geometry
 from app.services.risk_explanation_engine import RiskExplanationEngine
@@ -278,7 +279,6 @@ class SatguardService:
         )
 
         # Stage 2: Precompute 5-day ephemerides array once per unique satellite in survivors
-        steps = int((lookahead_hours * 3600.0) / step_size_s)
         jd_base = now.toordinal() + 1721425.5
         fr_base = (now.hour * 3600.0 + now.minute * 60.0 + now.second + now.microsecond / 1e6) / 86400.0
         dt_secs = np.arange(0, lookahead_hours * 3600.0, step_size_s, dtype=np.float64)
@@ -287,94 +287,124 @@ class SatguardService:
 
         all_candidate_sats = {s["norad_id"]: s for s in fleet_objects + catalog_objects if s["norad_id"] in needed_sat_recs}
         ephemeris_cache = {}
+        skipped_ephemeris: List[int] = []   # SGP4 failed for the whole window -> cannot be screened
+        partial_ephemeris: List[int] = []   # SGP4 failed for part of the window (e.g. decay) -> screened where valid
         for nid, s in all_candidate_sats.items():
             try:
-                e, r, v = s["satrec"].sgp4_array(jd_array, fr_array)
-                if not (e != 0).any():
-                    ephemeris_cache[nid] = r
-            except Exception:
-                pass
+                e, r, _v = s["satrec"].sgp4_array(jd_array, fr_array)
+            except Exception as exc:
+                logger.warning(f"SGP4 ephemeris generation failed for NORAD {nid}: {exc}")
+                skipped_ephemeris.append(nid)
+                continue
+            bad = np.asarray(e) != 0
+            if bad.all():
+                skipped_ephemeris.append(nid)
+                continue
+            if bad.any():
+                # Keep the object: mark only the failed samples as NaN so the valid part of the
+                # window is still screened (previously one bad sample dropped the whole object).
+                r = np.array(r, dtype=np.float64)
+                r[bad] = np.nan
+                partial_ephemeris.append(nid)
+            ephemeris_cache[nid] = r
 
-        # Vectorized Scan across all Stage 1 survivors (100% evaluated, zero truncation)
+        if skipped_ephemeris:
+            logger.warning(
+                f"{len(skipped_ephemeris)} object(s) excluded from screening because SGP4 failed for the whole "
+                f"window (stale or invalid TLE?). NORAD IDs (first 20): {skipped_ephemeris[:20]}"
+            )
+        if partial_ephemeris:
+            logger.info(
+                f"{len(partial_ephemeris)} object(s) screened over a partial window because SGP4 failed "
+                f"for some samples. NORAD IDs (first 20): {partial_ephemeris[:20]}"
+            )
+
+        # Vectorized scan across all Stage 1 survivors
         detected_alerts: List[Dict] = []
+        max_t_offset = lookahead_hours * 3600.0
 
         for sat_a, sat_b, scope in stage1_survivors:
             r1 = ephemeris_cache.get(sat_a["norad_id"])
             r2 = ephemeris_cache.get(sat_b["norad_id"])
 
             if r1 is None or r2 is None:
-                # Fallback to scalar distance loop if array had non-zero error codes
                 continue
 
-            diff = r1 - r2
-            dists_sq = np.sum(diff * diff, axis=1)
-            min_idx = int(np.argmin(dists_sq))
-            min_dist = float(np.sqrt(dists_sq[min_idx]))
+            satrec1 = sat_a["satrec"]
+            satrec2 = sat_b["satrec"]
 
-            # If close approach within threshold (e.g. 50 km), refine near the minimum
-            if min_dist <= miss_dist_threshold_km:
-                satrec1 = sat_a["satrec"]
-                satrec2 = sat_b["satrec"]
-                min_t_offset = float(min_idx * step_size_s)
+            # Every sampled local minimum is extrapolated to its predicted closest approach; the nearest
+            # 60 s sample alone can be hundreds of km from the true miss distance at LEO speeds.
+            candidate_idx = find_close_approach_candidates(r1 - r2, step_size_s, miss_dist_threshold_km)
+            if candidate_idx.size == 0:
+                continue
 
-                def dist_func(t_offset_s):
-                    dt = now + timedelta(seconds=t_offset_s)
-                    d, *_ = self._distance_at_time(satrec1, satrec2, dt)
-                    return d
-
+            best = None
+            for idx in candidate_idx:
+                min_t_offset = float(idx) * step_size_s
                 bounds = (
                     max(0.0, min_t_offset - step_size_s),
-                    min(lookahead_hours * 3600.0, min_t_offset + step_size_s),
+                    min(max_t_offset, min_t_offset + step_size_s),
                 )
+                if bounds[1] <= bounds[0]:
+                    continue
+
+                def dist_func(t_offset_s, _s1=satrec1, _s2=satrec2):
+                    d, *_ = self._distance_at_time(_s1, _s2, now + timedelta(seconds=t_offset_s))
+                    return d
+
                 res = minimize_scalar(dist_func, bounds=bounds, method='bounded')
+                if not res.success:
+                    continue
 
-                if res.success:
-                    refined_t_offset = float(res.x)
-                    tca = now + timedelta(seconds=refined_t_offset)
-                    refined_dist, r1_vec, v1_vec, r2_vec, v2_vec, rel_vel = self._distance_at_time(
-                        satrec1, satrec2, tca
-                    )
+                cand_tca = now + timedelta(seconds=float(res.x))
+                cand = self._distance_at_time(satrec1, satrec2, cand_tca)
+                if cand[0] <= miss_dist_threshold_km and (best is None or cand[0] < best[1][0]):
+                    best = (cand_tca, cand)
 
-                    if refined_dist <= miss_dist_threshold_km:
-                        risk_level = ConjunctionEngine.classify_risk_by_miss_distance(refined_dist)
-                        if not risk_level:
-                            continue
+            if best is None:
+                continue
 
-                        hbr_a, hbr_b, combined_hbr, a_is_known, b_is_known = (
-                            ProbabilityEngine.combine_hbr(sat_a, sat_b)
-                        )
-                        prob_res = ProbabilityEngine.calculate_probability(
-                            miss_distance_m=refined_dist * 1000.0,
-                            hbr_m=combined_hbr,
-                        )
-                        pc = prob_res.get("pc", 0.0)
+            tca, (refined_dist, r1_vec, v1_vec, r2_vec, v2_vec, rel_vel) = best
+            risk_level = ConjunctionEngine.classify_risk_by_miss_distance(refined_dist)
+            if not risk_level:
+                continue
 
-                        # Compute authoritative relative state, RIC decomposition, and encounter geometry
-                        geom = compute_relative_geometry(r1_vec, v1_vec, r2_vec, v2_vec)
+            hbr_a, hbr_b, combined_hbr, a_is_known, b_is_known = (
+                ProbabilityEngine.combine_hbr(sat_a, sat_b)
+            )
+            prob_res = ProbabilityEngine.calculate_probability(
+                miss_distance_m=refined_dist * 1000.0,
+                hbr_m=combined_hbr,
+            )
+            pc = prob_res.get("pc", 0.0)
 
-                        detected_alerts.append({
-                            "sat_a": sat_a,
-                            "sat_b": sat_b,
-                            "scope": scope,
-                            "tca": tca,
-                            "miss_distance_km": refined_dist,
-                            "miss_distance_m": refined_dist * 1000.0,
-                            "relative_velocity_km_s": geom.relative_speed_km_s,
-                            "probability": pc,
-                            "risk_level": risk_level,
-                            "relative_position_x": float(geom.relative_position_km[0]),
-                            "relative_position_y": float(geom.relative_position_km[1]),
-                            "relative_position_z": float(geom.relative_position_km[2]),
-                            "relative_velocity_x": float(geom.relative_velocity_km_s[0]),
-                            "relative_velocity_y": float(geom.relative_velocity_km_s[1]),
-                            "relative_velocity_z": float(geom.relative_velocity_km_s[2]),
-                            "radial_separation_km": geom.radial_separation_km,
-                            "along_track_separation_km": geom.along_track_separation_km,
-                            "cross_track_separation_km": geom.cross_track_separation_km,
-                            "relative_velocity_angle_deg": geom.relative_velocity_angle_deg,
-                            "relative_inclination_deg": geom.relative_inclination_deg,
-                            "encounter_geometry": geom.encounter_geometry,
-                        })
+            # Compute authoritative relative state, RIC decomposition, and encounter geometry
+            geom = compute_relative_geometry(r1_vec, v1_vec, r2_vec, v2_vec)
+
+            detected_alerts.append({
+                "sat_a": sat_a,
+                "sat_b": sat_b,
+                "scope": scope,
+                "tca": tca,
+                "miss_distance_km": refined_dist,
+                "miss_distance_m": refined_dist * 1000.0,
+                "relative_velocity_km_s": geom.relative_speed_km_s,
+                "probability": pc,
+                "risk_level": risk_level,
+                "relative_position_x": float(geom.relative_position_km[0]),
+                "relative_position_y": float(geom.relative_position_km[1]),
+                "relative_position_z": float(geom.relative_position_km[2]),
+                "relative_velocity_x": float(geom.relative_velocity_km_s[0]),
+                "relative_velocity_y": float(geom.relative_velocity_km_s[1]),
+                "relative_velocity_z": float(geom.relative_velocity_km_s[2]),
+                "radial_separation_km": geom.radial_separation_km,
+                "along_track_separation_km": geom.along_track_separation_km,
+                "cross_track_separation_km": geom.cross_track_separation_km,
+                "relative_velocity_angle_deg": geom.relative_velocity_angle_deg,
+                "relative_inclination_deg": geom.relative_inclination_deg,
+                "encounter_geometry": geom.encounter_geometry,
+            })
 
         # Fetch existing active alerts to perform event-aware matching and automatic resolution
         existing_stmt = select(ConjunctionAlert).where(
@@ -531,5 +561,7 @@ class SatguardService:
             "fleet_vs_catalog_pairs": raw_fvc,
             "stage1_survivors": len(stage1_survivors),
             "stage2_scanned_pairs": len(stage1_survivors),
+            "ephemeris_skipped_objects": len(skipped_ephemeris),
+            "ephemeris_partial_objects": len(partial_ephemeris),
             "duration_seconds": duration,
         }

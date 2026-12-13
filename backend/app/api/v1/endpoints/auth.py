@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 
 from app.core.config import get_settings
 from app.core.limiter import limiter
@@ -32,7 +33,7 @@ async def login(
     service: AuthService = Depends(get_auth_service),
 ):
     client_ip = request.client.host if request.client else None
-    return service.login(payload, client_ip)
+    return await run_in_threadpool(service.login, payload, client_ip)
 
 
 @router.post("/refresh", response_model=TokenResponse, summary="Exchange a refresh token for a new session")
@@ -40,7 +41,7 @@ async def refresh(
     payload: RefreshRequest,
     service: AuthService = Depends(get_auth_service),
 ):
-    return service.refresh(payload.refresh_token)
+    return await run_in_threadpool(service.refresh, payload.refresh_token)
 
 
 @router.post("/logout", response_model=MessageResponse, summary="Revoke the current session")
@@ -50,13 +51,19 @@ async def logout(
     service: AuthService = Depends(get_auth_service),
 ):
     if payload.refresh_token:
-        service.logout(payload.refresh_token)
+        await run_in_threadpool(service.logout, payload.refresh_token)
     return MessageResponse(message="Logged out successfully.")
 
 
 @router.get("/me", response_model=UserProfile, summary="Get the current authenticated user's profile")
 async def me(user: UserProfile = Depends(get_current_user)):
     return user
+
+
+def _update_profile(user_id: str, update_data: dict):
+    """Blocking Supabase write; run via run_in_threadpool."""
+    admin = get_admin_client()
+    return admin.table("profiles").update(update_data).eq("id", user_id).execute()
 
 
 @router.patch("/me", response_model=UserProfile, summary="Update the current user's profile details")
@@ -73,12 +80,13 @@ async def update_me(
     if not update_data:
         return current_user
 
-    admin = get_admin_client()
     try:
-        result = admin.table("profiles").update(update_data).eq("id", current_user.id).execute()
+        result = await run_in_threadpool(_update_profile, current_user.id, update_data)
         if not result.data:
             raise HTTPException(status_code=404, detail="Profile not found.")
         return UserProfile(**result.data[0])
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Failed to update profile: {str(exc)}")
 
@@ -95,7 +103,7 @@ async def request_password_reset(
     payload: PasswordResetRequest,
     service: AuthService = Depends(get_auth_service),
 ):
-    service.request_password_reset(payload)
+    await run_in_threadpool(service.request_password_reset, payload)
     # Always return the same generic message — do not reveal whether the
     # employee ID exists in the system.
     return MessageResponse(message=GENERIC_RESET_MESSAGE)
